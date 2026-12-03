@@ -24,8 +24,8 @@ AUTONNUNET_PREDICTIONS =  Path("./output/predictions").resolve()
 AUTONNUNET_MSD_SUBMISSIONS = Path("./output/msd_submissions").resolve()
 AUTONNUNET_MSD_RESULTS = Path("./output/msd_results").resolve()
 
-AUTONNUNET_PLOTS = Path("./thesis/plots").resolve()
-AUTONNUNET_TABLES = Path("./thesis/tables").resolve()
+AUTONNUNET_PLOTS = Path("./plots").resolve()
+AUTONNUNET_TABLES = Path("./tables").resolve()
 
 NNUNET_DATASETS = Path(os.environ["nnUNet_datasets"]).resolve()    # noqa: SIM112
 NNUNET_RAW =  Path(os.environ["nnUNet_raw"]).resolve()              # noqa: SIM112
