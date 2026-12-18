@@ -32,13 +32,18 @@ def seed_everything(seed: int) -> None:
     random.seed(seed)
 
 
-def read_objectives(*, skip_loss: bool = False) -> dict | None:
+def read_objectives(
+    *, skip_loss: bool = False, class_weights: np.ndarray | None = None
+) -> dict | None:
     """Read the objectives from the progress.csv and validation/summary.json files.
 
     Parameters
     ----------
     skip_loss : bool, optional
         Whether to skip the loss computation, by default False.
+    class_weights : np.ndarray | None, optional
+        Fixed weight per foreground class (user prior, see
+        AutoNNUNetTrainer.class_weights).
 
     Returns:
     -------
@@ -52,7 +57,16 @@ def read_objectives(*, skip_loss: bool = False) -> dict | None:
         else:
             with open("./validation/summary.json") as f:
                 metrics = json.load(f)
-                loss = 1 - metrics["foreground_mean"]["Dice"]
+                if class_weights is None:
+                    loss = 1 - metrics["foreground_mean"]["Dice"]
+                else:
+
+                    dice = np.array([v["Dice"] for v in metrics["mean"].values()])
+                    valid = ~np.isnan(dice)
+                    loss = 1 - float(
+                        (dice[valid] * class_weights[valid]).sum()
+                        / class_weights[valid].sum()
+                    )
 
         progress = pd.read_csv("./progress.csv")
         progress["runtime"] = (

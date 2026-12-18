@@ -61,6 +61,7 @@ from nnunetv2.training.lr_scheduler.polylr import PolyLRScheduler
 from nnunetv2.training.nnUNetTrainer.nnUNetTrainer import nnUNetTrainer
 from nnunetv2.utilities.helpers import softmax_helper_dim1
 from nnunetv2.utilities.label_handling.label_handling import (
+    LabelManager,
     determine_num_input_channels,
 )
 from torch import nn
@@ -72,6 +73,7 @@ from autonnunet.hnas.cfg_unet import CFGUNet
 from autonnunet.training.auto_nnunet_logger import AutoNNUNetLogger
 from autonnunet.training.dummy_lr_scheduler import DummyLRScheduler
 from autonnunet.training.monitor import TrainingMonitor
+from autonnunet.training.weighted_losses import WeightedMemoryEfficientSoftDiceLoss
 from autonnunet.utils.paths import NNUNET_PREPROCESSED
 from autonnunet.utils.ram_check import check_ram
 
@@ -133,6 +135,9 @@ class AutoNNUNetTrainer(nnUNetTrainer):
 
         # TensorBoard logging is always on: <run dir>/tensorboard
         self.monitor = TrainingMonitor(Path(self.output_folder) / "tensorboard")
+
+        # Labels the user cares most about (cfg.class_priority.important)
+        self.class_priority: list = []
 
     def initialize(self) -> None:
         """Initializes the trainer.
@@ -249,6 +254,7 @@ class AutoNNUNetTrainer(nnUNetTrainer):
             device=torch.device(cfg.device),
         )
         nnunet_trainer.set_hp_config(cfg.hp_config)
+        nnunet_trainer.class_priority = list(cfg.get("class_priority", {}).get("important", []))
 
         nnunet_trainer.disable_checkpointing = cfg.trainer.disable_checkpointing
 
@@ -585,6 +591,55 @@ class AutoNNUNetTrainer(nnUNetTrainer):
                 add_timestamp=False,
             )
 
+    @staticmethod
+    def class_weights(
+        dataset_json: dict, important: list, strength: float
+    ) -> np.ndarray | None:
+        """Per-class weights from the user's class priorities.
+
+        Labels in `important` (dataset.json names, case-insensitive, or IDs)
+        get `strength`, all others 1; normalized to mean 1. Order follows
+        nnU-Net's foreground channels. Returns None if `important` is empty.
+
+        Used for the loss (tuned `priority_strength`) and the HPO objective
+        (fixed `objective_strength`).
+        """
+
+        if not important:
+            return None
+        labels = dataset_json["labels"]
+        manager = LabelManager(labels, dataset_json.get("regions_class_order"))
+        foreground = [
+            tuple(c) if isinstance(c, list | tuple) else int(c)
+            for c in (manager.foreground_regions if manager.has_regions
+                      else manager.foreground_labels)
+        ]
+        by_name = {str(k).lower(): v for k, v in labels.items()}
+
+        weights = np.ones(len(foreground))
+        for entry in important:
+            value = by_name.get(str(entry).lower(), entry)
+            value = tuple(value) if isinstance(value, list | tuple) else value
+            try:
+                value = value if isinstance(value, tuple) else int(value)
+                weights[foreground.index(value)] = strength
+            except ValueError:
+                raise ValueError(
+                    f"class_priority: unknown label '{entry}', known: {list(labels)}"
+                ) from None
+        return weights / weights.mean()
+
+    def _loss_class_weights(self) -> torch.Tensor | None:
+        """`class_weights` for the loss, as tensor on the training device."""
+        weights = self.class_weights(
+            self.dataset_json,
+            self.class_priority,
+            float(self.hp_config.get("priority_strength", 1.0)),
+        )
+        if weights is None:
+            return None
+        return torch.tensor(weights, dtype=torch.float32, device=self.device)
+
     def _build_loss(self) -> nn.Module:
         """Builds the loss function based on the internal hyperparameters.
 
@@ -623,8 +678,10 @@ class AutoNNUNetTrainer(nnUNetTrainer):
             ignore_index = self.label_manager.ignore_label
         else:
             ignore_index = -100
+        fg_weights = self._loss_class_weights()
         loss = RobustCrossEntropyLoss(
-            weight=None,
+            weight=None if fg_weights is None
+            else torch.cat([fg_weights.new_ones(1), fg_weights]),
             ignore_index=ignore_index
         )
 
@@ -652,17 +709,26 @@ class AutoNNUNetTrainer(nnUNetTrainer):
             The compound Dice and CrossEntropy loss with a smooth factor of 1e-5.
         """
         # taken from https://github.com/MIC-DKFZ/nnUNet/blob/master/nnunetv2/training/nnUNetTrainer/nnUNetTrainer.py
+        fg_weights = self._loss_class_weights()
+        dice_class, dice_kwargs = MemoryEfficientSoftDiceLoss, {}
+        if fg_weights is not None:
+            dice_class = WeightedMemoryEfficientSoftDiceLoss
+            dice_kwargs = {"class_weights": fg_weights}
+
         if self.label_manager.has_regions:
             loss = DC_and_BCE_loss(
-                {},
+                # one BCE weight per region channel, broadcast over batch + space
+                {} if fg_weights is None else {"weight": fg_weights.view(
+                    1, -1, *([1] * len(self.configuration_manager.patch_size)))},
                 {
                     "batch_dice": self.configuration_manager.batch_dice,
                     "do_bg": True,
                     "smooth": 1e-5,
                     "ddp": self.is_ddp,
+                    **dice_kwargs,
                 },
                 use_ignore_label=self.label_manager.ignore_label is not None,
-                dice_class=MemoryEfficientSoftDiceLoss,
+                dice_class=dice_class,
             )
         else:
             loss = DC_and_CE_loss(
@@ -671,12 +737,14 @@ class AutoNNUNetTrainer(nnUNetTrainer):
                     "smooth": 1e-5,
                     "do_bg": False,
                     "ddp": self.is_ddp,
+                    **dice_kwargs,
                 },
-                {},
+                {} if fg_weights is None
+                else {"weight": torch.cat([fg_weights.new_ones(1), fg_weights])},
                 weight_ce=1,
                 weight_dice=1,
                 ignore_label=self.label_manager.ignore_label,
-                dice_class=MemoryEfficientSoftDiceLoss,
+                dice_class=dice_class,
             )
 
         if self._do_i_compile():
@@ -721,12 +789,17 @@ class AutoNNUNetTrainer(nnUNetTrainer):
             apply_nonlin = torch.sigmoid
         else:
             apply_nonlin = softmax_helper_dim1
-        loss = MemoryEfficientSoftDiceLoss(
+        fg_weights = self._loss_class_weights()
+        # do_bg is only True for regions, which have no background channel,
+        # so the Dice channels are always the foreground classes
+        loss = (MemoryEfficientSoftDiceLoss if fg_weights is None
+                else WeightedMemoryEfficientSoftDiceLoss)(
             batch_dice=self.configuration_manager.batch_dice,
             do_bg=self.label_manager.has_regions,
             smooth=1e-5,
             ddp=self.is_ddp,
-            apply_nonlin=apply_nonlin
+            apply_nonlin=apply_nonlin,
+            **({} if fg_weights is None else {"class_weights": fg_weights}),
         )
 
         if self.enable_deep_supervision:
@@ -760,7 +833,10 @@ class AutoNNUNetTrainer(nnUNetTrainer):
             ignore_index = self.label_manager.has_ignore_label
         else:
             ignore_index = -100
+        fg_weights = self._loss_class_weights()
         loss = TopKLoss(
+            weight=None if fg_weights is None
+            else torch.cat([fg_weights.new_ones(1), fg_weights]),
             ignore_index=ignore_index,
             k=10
         )

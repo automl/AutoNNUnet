@@ -30,6 +30,14 @@ surface_metrics:
   # e.g. {default: 2.0, pancreas: 1.0}
   nsd_tolerance_mm: 2.0
 
+# Labels that matter most to you (names from dataset.json or IDs), e.g. [Pancreas].
+# [] = nnU-Net default, all classes weighted equally.
+class_priority:
+  important: []
+  # FIXED weight of these labels in the HPO objective (1 - weighted Dice)
+  # TODO: 3 is not really tested, only set as a first attempt, run more attempts with different values.
+  objective_strength: 3.0
+
 hp_config:
   # Fidelity
   num_epochs: 1000
@@ -44,6 +52,8 @@ hp_config:
   oversample_foreground_percent: 0.33
   loss_function: DiceAndCrossEntropyLoss
   aug_factor: 1.
+  # Loss weight of class_priority.important (others 1), tuned by PriorBand
+  priority_strength: 3.0
 
   # Fine-grained data augmentation
   aug_scale_prob: 0.2
@@ -67,8 +77,8 @@ hp_config:
 
 hydra:
   job_logging:
-    stdout: true  
-    stderr: true  
+    stdout: true
+    stderr: true
   job:
     env_set:
       nnUNet_datasets: ${hydra:runtime.cwd}/data/nnUNet_datasets
@@ -81,5 +91,5 @@ hydra:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
       OPENBLAS_NUM_THREADS: 1
-  
+
 

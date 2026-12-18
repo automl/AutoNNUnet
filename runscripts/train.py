@@ -44,7 +44,8 @@ def run(cfg: DictConfig) -> dict:   # noqa: C901, PLR0912, PLR0915
     from autonnunet.evaluation.surface_metrics import compute_val_surface_metrics
     from autonnunet.training.auto_nnunet_trainer import AutoNNUNetTrainer
     from autonnunet.training.in_memory_trainer import InMemoryAutoNNUNetTrainer
-    from autonnunet.utils import read_objectives, seed_everything
+    from autonnunet.utils import load_json, read_objectives, seed_everything
+    from autonnunet.utils.paths import NNUNET_PREPROCESSED
 
     if torch.cuda.is_available():
         cudnn.deterministic = False
@@ -62,7 +63,15 @@ def run(cfg: DictConfig) -> dict:   # noqa: C901, PLR0912, PLR0915
     # ----------------------------------------------------------------------------------
     # READ PEFROMANCE TO CHECK IF JOB IS DONE
     # ----------------------------------------------------------------------------------
-    objectives = read_objectives()
+    # User prior over the classes: HPO objective = 1 - weighted Dice with FIXED
+    # weights (not the tuned hp_config.priority_strength), None = nnU-Net default
+    important = list(cfg.get("class_priority", {}).get("important", []))
+    objective_weights = AutoNNUNetTrainer.class_weights(
+        load_json(NNUNET_PREPROCESSED / cfg.dataset.name / "dataset.json"),
+        important,
+        float(cfg.get("class_priority", {}).get("objective_strength", 1.0)),
+    ) if important else None
+    objectives = read_objectives(class_weights=objective_weights)
     if objectives is not None and cfg.pipeline.return_if_done:
         logger.info(f"Job already done. Returning objectives: {objectives}")
         return objectives
@@ -167,7 +176,9 @@ def run(cfg: DictConfig) -> dict:   # noqa: C901, PLR0912, PLR0915
                 if ".nii.gz" in file_path.name:
                     Path(file_path.resolve()).unlink()
 
-        objectives = read_objectives(skip_loss=validation_failed)
+        objectives = read_objectives(
+            skip_loss=validation_failed, class_weights=objective_weights
+        )
         assert objectives is not None
 
         logger.info(f"Mean Validation Dice Score: {1 - objectives['loss']}")
