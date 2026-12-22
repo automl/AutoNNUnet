@@ -1,0 +1,73 @@
+# HPO with SMAC (random forest + Hyperband) instead of NEPS/PriorBand.
+# Same search space, folds, checkpoints and budget as tune_hpo.yaml; only the optimizer differs.
+# Start: python runscripts/train.py --config-name=tune_hpo_smac -m "dataset=Dataset001_BrainTumour"
+#
+# Differences to NEPS/PriorBand:
+# - No priors: the `default` values of the search space are only used as SMAC's default config.
+# - SMAC computes the Hyperband budgets from max_budget downwards (1000 / 3^k), so with
+#   min_budget 10 the lowest rung is 12 epochs instead of 10.
+defaults:
+  - _self_
+  - base
+  - cluster: gpu
+  - search_space: hpo
+  - dataset: Dataset001_BrainTumour
+  - override hydra/sweeper: HyperSMAC
+
+smac_seed: 0
+
+# Set by cluster=local_multi_gpu; leave null to keep sequential single-GPU execution.
+local_gpu_ids: null
+
+# HPO configuration
+min_budget: 10    # Minimum number of epochs
+max_budget: 1000  # Maximum number of epochs
+eta: 3            # Reduction factor for successive halving
+budget: 22_000    # Total budget in epochs
+
+hydra:
+  sweeper:
+    n_trials: 207   # one full Hyperband iteration (206 trials) with min/max budget and eta above
+    budget: ${budget}
+    budget_variable: hp_config.num_epochs
+    search_space: ${search_space}
+    loading_variable: load
+    saving_variable: save
+    sweeper_kwargs:
+      checkpoint_tf: true
+      load_tf: true
+      checkpoint_path_typing: ""
+      min_budget: ${min_budget}
+      max_budget: ${max_budget}
+      job_array_size_limit: 1   # only one config at a time
+      seeds: [0, 1, 2, 3, 4]    # these are the folds in our case
+      seed_keyword: fold
+      # TODO: besprechen - local_gpu_ids wird vom Hypersweeper (Fork) nicht unterstuetzt, Multi-GPU-Logik aus PR #2 fehlt
+      # local_gpu_ids: ${local_gpu_ids}
+      slurm: true
+      slurm_timeout: ${dataset.runtime_min}
+      deterministic: true
+      optimizer_kwargs:
+        smac_facade:
+          _target_: smac.facade.multi_fidelity_facade.MultiFidelityFacade
+          _partial_: true
+          overwrite: true
+        intensifier:
+          _target_: smac.facade.multi_fidelity_facade.MultiFidelityFacade.get_intensifier
+          _partial_: true
+          eta: ${eta}
+        scenario:
+          seed: ${smac_seed}
+          n_trials: 1_000_000   # the sweeper (n_trials/budget above) decides when to stop
+          objectives: loss
+          min_budget: ${min_budget}
+          max_budget: ${max_budget}
+          deterministic: true
+          n_workers: 1
+          output_directory: ${hydra.sweep.dir}/smac3_output
+  run:
+    dir: output/hpo_smac/${dataset.name}/${trainer.configuration}/${smac_seed}
+  sweep:
+    dir: output/hpo_smac/${dataset.name}/${trainer.configuration}/${smac_seed}
+  job:
+    chdir: true
