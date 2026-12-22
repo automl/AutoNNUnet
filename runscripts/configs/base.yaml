@@ -52,7 +52,7 @@ hp_config:
   oversample_foreground_percent: 0.33
   loss_function: DiceAndCrossEntropyLoss
   aug_factor: 1.
-  # Loss weight of class_priority.important (others 1), tuned by PriorBand
+  # Loss weight of class_priority.important (others 1), tuned by the optimizer
   priority_strength: 3.0
 
   # Fine-grained data augmentation

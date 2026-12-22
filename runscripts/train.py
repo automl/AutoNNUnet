@@ -63,7 +63,7 @@ def run(cfg: DictConfig) -> dict:   # noqa: C901, PLR0912, PLR0915
     # ----------------------------------------------------------------------------------
     # READ PEFROMANCE TO CHECK IF JOB IS DONE
     # ----------------------------------------------------------------------------------
-    # User prior over the classes: HPO objective = 1 - weighted Dice with FIXED
+    # Class priority: HPO objective = 1 - weighted Dice with FIXED
     # weights (not the tuned hp_config.priority_strength), None = nnU-Net default
     important = list(cfg.get("class_priority", {}).get("important", []))
     objective_weights = AutoNNUNetTrainer.class_weights(

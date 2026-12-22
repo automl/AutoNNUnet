@@ -42,7 +42,7 @@ def read_objectives(
     skip_loss : bool, optional
         Whether to skip the loss computation, by default False.
     class_weights : np.ndarray | None, optional
-        Fixed weight per foreground class (user prior, see
+        Fixed weight per foreground class (class priority, see
         AutoNNUNetTrainer.class_weights).
 
     Returns:

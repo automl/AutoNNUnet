@@ -52,8 +52,8 @@ hyperparameters:
     lower: 0.0
     default: 1.0
     log: false
-  # User prior over the classes. Default = prior center for PriorBand: set it to
-  # the same value as hp_config.priority_strength / your own guess.
+  # Loss weight for class_priority.important. The default is also the prior center
+  # when PriorBand is used: set it to hp_config.priority_strength / your own guess.
   # Has no effect unless class_priority.important is set.
   hp_config.priority_strength:
     type: uniform_float

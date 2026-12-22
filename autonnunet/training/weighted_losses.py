@@ -1,4 +1,4 @@
-"""Class-weighted variants of the nnU-Net losses (user priors over organs)."""
+"""Class-weighted variants of the nnU-Net losses (user-defined class priorities)."""
 from __future__ import annotations
 
 import torch
