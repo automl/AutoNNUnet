@@ -61,7 +61,9 @@ def read_objectives(
                     loss = 1 - metrics["foreground_mean"]["Dice"]
                 else:
 
-                    dice = np.array([v["Dice"] for v in metrics["mean"].values()])
+                    # summary.json sorts its keys as text ("1", "10", "2")
+                    keys = sorted(metrics["mean"], key=int)
+                    dice = np.array([metrics["mean"][k]["Dice"] for k in keys])
                     valid = ~np.isnan(dice)
                     loss = 1 - float(
                         (dice[valid] * class_weights[valid]).sum()
